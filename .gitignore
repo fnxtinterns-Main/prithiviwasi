@@ -38,7 +38,6 @@ php.ini
 *.pdf
 test-php-db.php
 server/
-assets/sdg-*
 
 # Environment configurations with sensitive credentials
 .env
