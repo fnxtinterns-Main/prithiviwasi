@@ -192,51 +192,128 @@ function database(): ?PDO
             ]
         );
 
-        // Ensure pledge_registrations table exists without redundant columns
-        $pdo->exec("
-            CREATE TABLE IF NOT EXISTS `pledge_registrations` (
-                `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                `registration_id` VARCHAR(64) NOT NULL UNIQUE,
-                `full_name` VARCHAR(150) NOT NULL,
-                `email` VARCHAR(254) NOT NULL,
-                `language` ENUM('en', 'hi') NOT NULL DEFAULT 'hi',
-                `registered_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                `email_status` ENUM('pending', 'sent', 'failed') NOT NULL DEFAULT 'pending',
-                `email_sent_at` TIMESTAMP NULL DEFAULT NULL,
-                `last_error` TEXT NULL,
-                INDEX idx_pledge_email (email)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        ");
+        // Run schema initialization once per server temp state instead of every API request
+        $schemaFlag = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'prithviwasi_schema_v1_' . md5($host . $name) . '.lock';
+        if (!file_exists($schemaFlag)) {
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS `pledge_registrations` (
+                    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    `registration_id` VARCHAR(64) NOT NULL UNIQUE,
+                    `full_name` VARCHAR(150) NOT NULL,
+                    `email` VARCHAR(254) NOT NULL,
+                    `language` ENUM('en', 'hi') NOT NULL DEFAULT 'hi',
+                    `registered_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    `email_status` ENUM('pending', 'sent', 'failed') NOT NULL DEFAULT 'pending',
+                    `email_sent_at` TIMESTAMP NULL DEFAULT NULL,
+                    `last_error` TEXT NULL,
+                    INDEX idx_pledge_email (email)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ");
 
-        // Backward compatibility: If an existing table has idempotency_key, make it nullable so inserts without it succeed cleanly
-        try {
-            $pdo->exec("ALTER TABLE `pledge_registrations` MODIFY `idempotency_key` VARCHAR(100) NULL DEFAULT NULL");
-        } catch (Throwable $ignored) {
-            // Table doesn't have idempotency_key or already modified, which is expected
+            // Backward compatibility: If an existing table has idempotency_key, make it nullable so inserts without it succeed cleanly
+            try {
+                $pdo->exec("ALTER TABLE `pledge_registrations` MODIFY `idempotency_key` VARCHAR(100) NULL DEFAULT NULL");
+            } catch (Throwable $ignored) {
+                // Table doesn't have idempotency_key or already modified, which is expected
+            }
+
+            // Ensure donations table exists for official 80G receipts
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS `donations` (
+                    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    `receipt_no` VARCHAR(64) NOT NULL UNIQUE,
+                    `donor_name` VARCHAR(150) NOT NULL,
+                    `email` VARCHAR(254) NOT NULL,
+                    `phone` VARCHAR(20) NULL,
+                    `pan` VARCHAR(20) NULL,
+                    `amount` DECIMAL(10,2) NOT NULL,
+                    `cause` VARCHAR(120) NOT NULL DEFAULT 'General Trust Welfare',
+                    `utr_no` VARCHAR(100) NULL,
+                    `payment_mode` VARCHAR(50) NOT NULL DEFAULT 'UPI',
+                    `receipt_sent` TINYINT(1) NOT NULL DEFAULT 0,
+                    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_donor_email (email)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ");
+
+            @file_put_contents($schemaFlag, (string)time());
         }
-
-        // Ensure donations table exists for official 80G receipts
-        $pdo->exec("
-            CREATE TABLE IF NOT EXISTS `donations` (
-                `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                `receipt_no` VARCHAR(64) NOT NULL UNIQUE,
-                `donor_name` VARCHAR(150) NOT NULL,
-                `email` VARCHAR(254) NOT NULL,
-                `phone` VARCHAR(20) NULL,
-                `pan` VARCHAR(20) NULL,
-                `amount` DECIMAL(10,2) NOT NULL,
-                `cause` VARCHAR(120) NOT NULL DEFAULT 'General Trust Welfare',
-                `utr_no` VARCHAR(100) NULL,
-                `payment_mode` VARCHAR(50) NOT NULL DEFAULT 'UPI',
-                `receipt_sent` TINYINT(1) NOT NULL DEFAULT 0,
-                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                INDEX idx_donor_email (email)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        ");
 
         return $pdo;
     } catch (Throwable $e) {
         error_log('Database connection notice: ' . $e->getMessage());
         return null;
     }
+}
+
+/**
+ * Safely read a JSON array file using a shared lock.
+ */
+function readJsonRecords(string $filePath): array
+{
+    if (!file_exists($filePath)) {
+        return [];
+    }
+
+    $fp = @fopen($filePath, 'rb');
+    if (!$fp) {
+        return [];
+    }
+
+    $records = [];
+    if (flock($fp, LOCK_SH)) {
+        $raw = stream_get_contents($fp);
+        flock($fp, LOCK_UN);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $records = $decoded;
+            }
+        }
+    }
+    fclose($fp);
+    return $records;
+}
+
+/**
+ * Safely append a record to a JSON array file using an exclusive lock.
+ */
+function appendJsonRecord(string $filePath, array $record, ?callable $duplicateCheck = null): ?array
+{
+    $fp = @fopen($filePath, 'c+b');
+    if (!$fp) {
+        return null;
+    }
+
+    $duplicate = null;
+    if (flock($fp, LOCK_EX)) {
+        rewind($fp);
+        $raw = stream_get_contents($fp);
+        $records = (is_string($raw) && $raw !== '') ? (json_decode($raw, true) ?: []) : [];
+        if (!is_array($records)) {
+            $records = [];
+        }
+
+        if ($duplicateCheck !== null) {
+            foreach ($records as $item) {
+                if ($duplicateCheck($item)) {
+                    $duplicate = $item;
+                    break;
+                }
+            }
+        }
+
+        if ($duplicate === null) {
+            $records[] = $record;
+            ftruncate($fp, 0);
+            rewind($fp);
+            fwrite($fp, json_encode($records, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            fflush($fp);
+        }
+
+        flock($fp, LOCK_UN);
+    }
+    fclose($fp);
+
+    return $duplicate;
 }

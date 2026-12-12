@@ -23,20 +23,36 @@ if (!preg_match('/^(PW-\d{4}-[A-Z0-9]{4,8}|[a-f0-9-]{36})$/i', $registrationId))
 
 try {
     $pdo = database();
+    $record = null;
 
-    $stmt = $pdo->prepare(
-        'SELECT id, registration_id, full_name, email, language, registered_at
-         FROM pledge_registrations
-         WHERE registration_id = :registration_id
-         LIMIT 1'
-    );
+    if ($pdo instanceof PDO) {
+        $stmt = $pdo->prepare(
+            'SELECT id, registration_id, full_name, email, language, registered_at
+             FROM pledge_registrations
+             WHERE registration_id = :registration_id
+             LIMIT 1'
+        );
 
-    $stmt->execute(['registration_id' => $registrationId]);
-    $record = $stmt->fetch(PDO::FETCH_ASSOC);
+        $stmt->execute(['registration_id' => $registrationId]);
+        $record = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    } else {
+        $records = readJsonRecords(__DIR__ . '/pledges_data.json');
+        foreach ($records as $item) {
+            if (strcasecmp((string)($item['registration_id'] ?? ''), $registrationId) === 0) {
+                $record = $item;
+                break;
+            }
+        }
+    }
 
     if (!$record) {
         http_response_code(404);
         exit('Registration not found.');
+    }
+
+    if (!class_exists('Dompdf\\Dompdf')) {
+        http_response_code(503);
+        exit('PDF certificate generator is not installed on this server.');
     }
 
     $pdfBytes = generatePledgeCertificate($record);

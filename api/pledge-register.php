@@ -14,18 +14,6 @@ header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: POST, OPTIONS, GET');
 header('Access-Control-Allow-Headers: Content-Type, Idempotency-Key, Authorization');
 
-if (!function_exists('respond')) {
-    function respond(int $status, array $data): never
-    {
-        http_response_code($status);
-        echo json_encode(
-            $data,
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-        );
-        exit;
-    }
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
     exit;
@@ -65,7 +53,7 @@ try {
     }
 
     $name = trim((string)($input['name'] ?? $input['full_name'] ?? ''));
-    $email = trim((string)($input['email'] ?? ''));
+    $email = strtolower(trim((string)($input['email'] ?? '')));
     $language = (string)($input['language'] ?? 'hi');
     $role = trim((string)($input['role'] ?? 'Dedicated Citizen'));
 
@@ -178,8 +166,12 @@ try {
             ]);
         } catch (PDOException $e) {
             if ($e->getCode() === '23000') {
-                $find->execute(['reg_id' => $registrationId]);
-                $existing = $find->fetch(PDO::FETCH_ASSOC);
+                $findReg->execute(['reg_id' => $registrationId]);
+                $existing = $findReg->fetch(PDO::FETCH_ASSOC);
+                if (!$existing) {
+                    $findEmail->execute(['email' => $email]);
+                    $existing = $findEmail->fetch(PDO::FETCH_ASSOC);
+                }
                 if ($existing) {
                     $sent = ($existing['email_status'] === 'sent');
                     respond(200, [
@@ -238,43 +230,8 @@ try {
         ]);
     }
 
-    // 3. Database Fallback (File Storage): Works instantly without MySQL provisioning
+    // 3. Database Fallback (File Storage with flock): Works without MySQL provisioning
     $dataFile = __DIR__ . '/pledges_data.json';
-    $existingData = [];
-    if (file_exists($dataFile)) {
-        $existingData = json_decode((string)file_get_contents($dataFile), true) ?: [];
-    }
-
-    // Check duplicate by email or registration_id
-    foreach ($existingData as $item) {
-        if (strcasecmp($item['email'] ?? '', $email) === 0 || ($item['registration_id'] ?? '') === $registrationId) {
-            $sent = ($item['email_status'] ?? '') === 'sent';
-            $msg = ($language === 'hi')
-                ? 'आप इस ईमेल से पहले ही संकल्प ले चुके हैं! आपका संकल्प प्रमाण पत्र पहले ही जारी हो चुका है।'
-                : 'You have already taken the pledge with this email! Your certificate has already been issued.';
-
-            respond(200, [
-                'success' => true,
-                'already_registered' => true,
-                'alreadyRegistered' => true,
-                'duplicate_request' => true,
-                'duplicateRequest' => true,
-                'email_sent' => $sent,
-                'emailSent' => $sent,
-                'message' => $msg,
-                'registration' => [
-                    'id' => $item['registration_id'],
-                    'name' => $item['full_name'],
-                    'email' => $item['email'],
-                    'language' => $item['language'],
-                    'registered_at' => $item['registered_at'],
-                    'timestamp' => $item['registered_at'],
-                    'emailStatus' => $item['email_status']
-                ]
-            ]);
-        }
-    }
-
     $registration = [
         'registration_id' => $registrationId,
         'full_name' => $name,
@@ -285,12 +242,45 @@ try {
         'email_status' => 'pending'
     ];
 
+    $existingItem = appendJsonRecord(
+        $dataFile,
+        $registration,
+        static function (array $item) use ($email, $registrationId): bool {
+            return strcasecmp((string)($item['email'] ?? ''), $email) === 0
+                || ($item['registration_id'] ?? '') === $registrationId;
+        }
+    );
+
+    if ($existingItem !== null) {
+        $sent = ($existingItem['email_status'] ?? '') === 'sent';
+        $msg = ($language === 'hi')
+            ? 'आप इस ईमेल से पहले ही संकल्प ले चुके हैं! आपका संकल्प प्रमाण पत्र पहले ही जारी हो चुका है।'
+            : 'You have already taken the pledge with this email! Your certificate has already been issued.';
+
+        respond(200, [
+            'success' => true,
+            'already_registered' => true,
+            'alreadyRegistered' => true,
+            'duplicate_request' => true,
+            'duplicateRequest' => true,
+            'email_sent' => $sent,
+            'emailSent' => $sent,
+            'message' => $msg,
+            'registration' => [
+                'id' => $existingItem['registration_id'],
+                'name' => $existingItem['full_name'],
+                'email' => $existingItem['email'],
+                'language' => $existingItem['language'],
+                'registered_at' => $existingItem['registered_at'],
+                'timestamp' => $existingItem['registered_at'],
+                'emailStatus' => $existingItem['email_status']
+            ]
+        ]);
+    }
+
     // Send welcome email directly
     $emailSent = sendPledgeWelcomeEmail(null, $registration);
     $registration['email_status'] = $emailSent ? 'sent' : 'failed';
-
-    $existingData[] = $registration;
-    @file_put_contents($dataFile, json_encode($existingData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
     respond(201, [
         'success' => true,
@@ -316,6 +306,6 @@ try {
     error_log('Pledge registration error: ' . $e->getMessage());
     respond(500, [
         'success' => false,
-        'message' => 'Registration could not be completed: ' . $e->getMessage()
+        'message' => 'Registration could not be completed due to a server error. Please try again.'
     ]);
 }

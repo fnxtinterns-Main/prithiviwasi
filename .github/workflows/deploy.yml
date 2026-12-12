@@ -15,49 +15,26 @@ jobs:
       - name: 1. Checkout Static Website Files
         uses: actions/checkout@v4
 
-      - name: 2a. Sync to Hostinger (Root ./)
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        continue-on-error: true
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./
-          server-dir: ./
-          dangerous-clean-slate: false
-          exclude: |
-            **/.git*
-            **/.git*/**
-            .github/**
-            router.php
-            README.md
+      - name: 2. Check if FTP secrets are configured
+        id: check_ftp
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+        run: |
+          if [ -n "$FTP_SERVER" ]; then
+            echo "enabled=true" >> $GITHUB_OUTPUT
+          else
+            echo "enabled=false" >> $GITHUB_OUTPUT
+          fi
 
-      - name: 2b. Sync to Hostinger (public_html/)
+      - name: 3. Sync to Hostinger (public_html/)
+        if: steps.check_ftp.outputs.enabled == 'true'
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        continue-on-error: true
         with:
           server: ${{ secrets.FTP_SERVER }}
           username: ${{ secrets.FTP_USERNAME }}
           password: ${{ secrets.FTP_PASSWORD }}
           local-dir: ./
           server-dir: ./public_html/
-          dangerous-clean-slate: false
-          exclude: |
-            **/.git*
-            **/.git*/**
-            .github/**
-            router.php
-            README.md
-
-      - name: 2c. Sync to Hostinger (domains/prithiviwasi.org/public_html/)
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        continue-on-error: true
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./
-          server-dir: ./domains/prithiviwasi.org/public_html/
           dangerous-clean-slate: false
           exclude: |
             **/.git*

@@ -62,7 +62,6 @@ function getAssetBase64(string $filename): string
 {
     $candidates = [
         dirname(__DIR__) . '/assets/' . $filename,
-        dirname(__DIR__) . '/public/assets/' . $filename,
         __DIR__ . '/../assets/' . $filename,
     ];
 
@@ -667,6 +666,12 @@ function sendNativePhpMail(
     string $subject,
     string $htmlBody
 ): bool {
+    $fromEmail = str_replace(["\r", "\n"], '', trim($fromEmail));
+    $toEmail = str_replace(["\r", "\n"], '', trim($toEmail));
+    if (!filter_var($fromEmail, FILTER_VALIDATE_EMAIL) || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+        return false;
+    }
+
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
     $encodedFromName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
 
@@ -680,6 +685,88 @@ function sendNativePhpMail(
     ];
 
     return @mail($toEmail, $encodedSubject, chunk_split(base64_encode($htmlBody)), implode("\r\n", $headers));
+}
+
+/**
+ * Unified HTML email sender: tries PHPMailer (if installed), then native SMTP socket, then PHP mail().
+ */
+function sendHtmlEmail(
+    string $toEmail,
+    string $toName,
+    string $subject,
+    string $htmlBody,
+    string $altBody = '',
+    ?string $attachmentBytes = null,
+    string $attachmentFilename = ''
+): bool {
+    $smtpHost = projectEnvValue('SMTP_HOST', 'smtp.hostinger.com');
+    $smtpPort = (int) projectEnvValue('SMTP_PORT', '465');
+    $smtpSecure = strtolower(projectEnvValue('SMTP_SECURE', 'ssl'));
+    $smtpUsername = projectEnvValue('SMTP_USER', 'contact@prithviwasi.org');
+    $smtpPassword = projectEnvValue('SMTP_PASS', '');
+    $fromEmail = projectEnvValue('MAIL_FROM', $smtpUsername);
+    $fromName = projectEnvValue('MAIL_FROM_NAME', 'PRITHVIWASI - Prithviwasi Seva Aur Sudhar Sangathan');
+
+    $sent = false;
+
+    if (class_exists('PHPMailer\\PHPMailer\\PHPMailer') && $smtpPassword !== '') {
+        try {
+            $phpMailerClass = 'PHPMailer\\PHPMailer\\PHPMailer';
+            $mail = new $phpMailerClass(true);
+            $mail->isSMTP();
+            $mail->Host = $smtpHost;
+            $mail->Port = $smtpPort;
+            $mail->SMTPAuth = true;
+            $mail->Username = $smtpUsername;
+            $mail->Password = $smtpPassword;
+            $mail->Timeout = 15;
+            $mail->CharSet = 'UTF-8';
+            if ($smtpSecure === 'ssl' || $smtpPort === 465) {
+                $mail->SMTPSecure = $phpMailerClass::ENCRYPTION_SMTPS;
+            } elseif ($smtpSecure === 'tls' || $smtpPort === 587) {
+                $mail->SMTPSecure = $phpMailerClass::ENCRYPTION_STARTTLS;
+            }
+            $mail->setFrom($fromEmail, $fromName);
+            $mail->addAddress($toEmail, $toName);
+            $mail->addReplyTo($fromEmail, $fromName);
+            $mail->Subject = $subject;
+            $mail->Body = $htmlBody;
+            $mail->AltBody = $altBody !== '' ? $altBody : strip_tags($htmlBody);
+            $mail->isHTML(true);
+            if (!empty($attachmentBytes) && $attachmentFilename !== '') {
+                $mail->addStringAttachment($attachmentBytes, $attachmentFilename, 'base64', 'application/pdf');
+            }
+            $mail->send();
+            $sent = true;
+        } catch (Throwable $e) {
+            error_log('PHPMailer notice: ' . $e->getMessage());
+        }
+    }
+
+    if (!$sent && $smtpPassword !== '') {
+        $sent = sendNativeSmtpMail(
+            $smtpHost,
+            $smtpPort,
+            $smtpSecure,
+            $smtpUsername,
+            $smtpPassword,
+            $fromEmail,
+            $fromName,
+            $toEmail,
+            $toName,
+            $subject,
+            $htmlBody,
+            $altBody,
+            $attachmentBytes,
+            $attachmentFilename
+        );
+    }
+
+    if (!$sent) {
+        $sent = sendNativePhpMail($fromEmail, $fromName, $toEmail, $subject, $htmlBody);
+    }
+
+    return $sent;
 }
 
 /**
@@ -700,14 +787,6 @@ function sendPledgeWelcomeEmail(?PDO $pdo, array $record): bool
         error_log('Pledge mailer: invalid registration data.');
         return false;
     }
-
-    $smtpHost = projectEnvValue('SMTP_HOST', 'smtp.hostinger.com');
-    $smtpPort = (int) projectEnvValue('SMTP_PORT', '465');
-    $smtpSecure = strtolower(projectEnvValue('SMTP_SECURE', 'ssl'));
-    $smtpUsername = projectEnvValue('SMTP_USER', 'contact@prithviwasi.org');
-    $smtpPassword = projectEnvValue('SMTP_PASS', '');
-    $fromEmail = projectEnvValue('MAIL_FROM', $smtpUsername);
-    $fromName = projectEnvValue('MAIL_FROM_NAME', 'PRITHVIWASI - Prithviwasi Seva Aur Sudhar Sangathan');
 
     $regDate = (string) ($record['registered_at'] ?? date('Y-m-d H:i:s'));
     $prettyRegId = formatPrettyRegistrationId($regUuid, $regDate);
@@ -733,73 +812,15 @@ function sendPledgeWelcomeEmail(?PDO $pdo, array $record): bool
         }
     }
 
-    $sent = false;
-
-    // 1. Try PHPMailer if vendor library exists and password provided
-    if (class_exists('PHPMailer\\PHPMailer\\PHPMailer') && $smtpPassword !== '') {
-        try {
-            $phpMailerClass = 'PHPMailer\\PHPMailer\\PHPMailer';
-            $mail = new $phpMailerClass(true);
-            $mail->isSMTP();
-            $mail->Host = $smtpHost;
-            $mail->Port = $smtpPort;
-            $mail->SMTPAuth = true;
-            $mail->Username = $smtpUsername;
-            $mail->Password = $smtpPassword;
-            $mail->Timeout = 15;
-            $mail->CharSet = 'UTF-8';
-            if ($smtpSecure === 'ssl' || $smtpPort === 465) {
-                $mail->SMTPSecure = $phpMailerClass::ENCRYPTION_SMTPS;
-            } elseif ($smtpSecure === 'tls' || $smtpPort === 587) {
-                $mail->SMTPSecure = $phpMailerClass::ENCRYPTION_STARTTLS;
-            }
-            $mail->setFrom($fromEmail, $fromName);
-            $mail->addAddress($email, $name);
-            $mail->addReplyTo($fromEmail, $fromName);
-            $mail->Subject = $subject;
-            $mail->Body = $htmlBody;
-            $mail->AltBody = $altBody;
-            $mail->isHTML(true);
-            if (!empty($attachmentBytes)) {
-                $mail->addStringAttachment($attachmentBytes, $attachmentFilename, 'base64', 'application/pdf');
-            }
-            $mail->send();
-            $sent = true;
-        } catch (Throwable $e) {
-            error_log('PHPMailer notice: ' . $e->getMessage());
-        }
-    }
-
-    // 2. Try native socket SMTP if password is provided
-    if (!$sent && $smtpPassword !== '') {
-        $sent = sendNativeSmtpMail(
-            $smtpHost,
-            $smtpPort,
-            $smtpSecure,
-            $smtpUsername,
-            $smtpPassword,
-            $fromEmail,
-            $fromName,
-            $email,
-            $name,
-            $subject,
-            $htmlBody,
-            $altBody,
-            $attachmentBytes,
-            $attachmentFilename
-        );
-    }
-
-    // 3. Fallback to Hostinger native PHP mail()
-    if (!$sent) {
-        $sent = sendNativePhpMail(
-            $fromEmail,
-            $fromName,
-            $email,
-            $subject,
-            $htmlBody
-        );
-    }
+    $sent = sendHtmlEmail(
+        $email,
+        $name,
+        $subject,
+        $htmlBody,
+        $altBody,
+        $attachmentBytes,
+        $attachmentFilename
+    );
 
     if ($pdo instanceof PDO && !empty($idToUpdate)) {
         updatePledgeEmailStatus($pdo, $idToUpdate, $sent ? 'sent' : 'failed', $sent ? null : 'Pending SMTP credentials');

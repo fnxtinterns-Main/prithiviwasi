@@ -17,8 +17,8 @@ require_once __DIR__ . '/pledge-mailer.php';
 // Helper to convert numbers to Indian currency words
 function numberToIndianWords(float $number): string
 {
-    $no = floor($number);
-    $point = round($number - $no, 2) * 100;
+    $no = (int)floor($number);
+    $point = (int)round(($number - $no) * 100);
     $hundred = null;
     $digits_1 = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
     $digits_2 = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -26,36 +26,43 @@ function numberToIndianWords(float $number): string
 
     $digits = ['', 'Hundred', 'Thousand', 'Lakh', 'Crore'];
     $str = [];
-    $words = [];
 
-    $i = 0;
     while ($no > 0) {
-        $divider = ($i === 2) ? 10 : 100;
+        $divider = (count($str) === 1) ? 10 : 100;
         $number_chunk = $no % $divider;
-        $no = floor($no / $divider);
-        $i += ($divider === 10) ? 1 : 2;
+        $no = intdiv($no, $divider);
 
         if ($number_chunk) {
-            $plural = (($counter = count($str)) && $number_chunk > 9) ? '' : null;
-            $hundred = ($counter == 1 && $str[0]) ? ' and ' : null;
-            
+            $counter = count($str);
+            $hundred = ($counter === 1 && $str[0]) ? ' and ' : '';
             if ($number_chunk < 10) {
                 $unit = $digits_1[$number_chunk];
             } elseif ($number_chunk < 20) {
                 $unit = $digits_2[$number_chunk - 10];
             } else {
-                $unit = $digits_3[floor($number_chunk / 10)] . ' ' . $digits_1[$number_chunk % 10];
+                $unit = trim($digits_3[intdiv($number_chunk, 10)] . ' ' . $digits_1[$number_chunk % 10]);
             }
-            $str[] = trim($unit) . ' ' . ($digits[$counter] ?? '') . $plural . ' ' . $hundred;
+            $str[] = trim($unit . ' ' . ($digits[$counter] ?? '')) . $hundred;
         } else {
             $str[] = null;
         }
     }
 
-    $result = implode('', array_reverse(array_filter($str)));
-    $points = ($point) ? ' and ' . ($digits_1[floor($point / 10)] ?? '') . ' ' . ($digits_1[$point % 10] ?? '') . ' Paise' : '';
+    $result = preg_replace('/\s+/', ' ', trim(implode(' ', array_reverse(array_filter($str)))));
+    $rupeesText = $result !== '' ? $result . ' Rupees' : 'Zero Rupees';
 
-    return trim($result) !== '' ? trim($result) . ' Rupees Only' : 'Zero Rupees Only';
+    if ($point > 0) {
+        if ($point < 10) {
+            $paiseWords = $digits_1[$point];
+        } elseif ($point < 20) {
+            $paiseWords = $digits_2[$point - 10];
+        } else {
+            $paiseWords = trim($digits_3[intdiv($point, 10)] . ' ' . $digits_1[$point % 10]);
+        }
+        return $rupeesText . ' and ' . $paiseWords . ' Paise Only';
+    }
+
+    return $rupeesText . ' Only';
 }
 
 function buildDonationReceiptHtml(array $receipt): string
@@ -68,7 +75,7 @@ function buildDonationReceiptHtml(array $receipt): string
     $amountFormatted = number_format((float)$receipt['amount'], 2);
     $amountWords = htmlspecialchars(numberToIndianWords((float)$receipt['amount']), ENT_QUOTES, 'UTF-8');
     $cause = htmlspecialchars($receipt['cause'], ENT_QUOTES, 'UTF-8');
-    $utr = htmlspecialchars($receipt['utr_no'] ?: 'Verified Online UPI', ENT_QUOTES, 'UTF-8');
+    $utr = htmlspecialchars($receipt['utr_no'] ?: 'Pending Verification / सत्यापन प्रतीक्षारत', ENT_QUOTES, 'UTF-8');
     $paymentMode = htmlspecialchars($receipt['payment_mode'] ?? 'UPI', ENT_QUOTES, 'UTF-8');
     $dateStr = htmlspecialchars(date('d F Y, h:i A', strtotime($receipt['created_at'])) . ' IST', ENT_QUOTES, 'UTF-8');
 
@@ -177,6 +184,19 @@ function buildDonationReceiptHtml(array $receipt): string
 HTML;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Allow: POST, OPTIONS');
+    respond(405, [
+        'success' => false,
+        'message' => 'Only POST requests are allowed.'
+    ]);
+}
+
 try {
     $rawInput = (string)file_get_contents('php://input');
     $input = json_decode($rawInput, true);
@@ -185,10 +205,10 @@ try {
     }
 
     $donorName = trim((string)($input['donor_name'] ?? $input['name'] ?? ''));
-    $email = trim((string)($input['email'] ?? ''));
+    $email = strtolower(trim((string)($input['email'] ?? '')));
     $phone = trim((string)($input['phone'] ?? $input['mobile'] ?? ''));
     $pan = strtoupper(trim((string)($input['pan'] ?? '')));
-    $amount = (float)($input['amount'] ?? 0);
+    $amount = round((float)($input['amount'] ?? 0), 2);
     $cause = trim((string)($input['cause'] ?? 'General Trust Welfare / सामान्य जनकल्याण'));
     $utrNo = trim((string)($input['utr_no'] ?? $input['utr'] ?? $input['transaction_id'] ?? ''));
     $paymentMode = trim((string)($input['payment_mode'] ?? 'UPI'));
@@ -200,14 +220,14 @@ try {
         ]);
     }
 
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254 || preg_match('/[\r\n]/', $email)) {
         respond(422, [
             'success' => false,
             'message' => 'कृपया एक वैध ईमेल पता दर्ज करें (Please enter a valid email address).'
         ]);
     }
 
-    if ($amount <= 0) {
+    if ($amount <= 0 || $amount > 10000000) {
         respond(422, [
             'success' => false,
             'message' => 'कृपया एक वैध दान राशि दर्ज करें (Please enter a valid donation amount).'
@@ -263,50 +283,15 @@ try {
             'created_at' => $createdAt
         ]);
     } else {
-        // Fallback to local JSON log
+        // Fallback to local JSON log with exclusive file lock
         $dataFile = __DIR__ . '/donations_data.json';
-        $existing = [];
-        if (file_exists($dataFile)) {
-            $existing = json_decode((string)file_get_contents($dataFile), true) ?: [];
-        }
-        $existing[] = $receiptRecord;
-        @file_put_contents($dataFile, json_encode($existing, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        appendJsonRecord($dataFile, $receiptRecord);
     }
 
-    // Generate HTML receipt and dispatch email to donor
+    // Generate HTML receipt and dispatch email to donor via shared mailer
     $receiptHtml = buildDonationReceiptHtml($receiptRecord);
     $subject = 'दान रसीद: ' . $receiptRecord['receipt_no'] . ' | पृथ्वीवासी सेवा और सुधार संगठन';
-    $fromEmail = projectEnvValue('MAIL_FROM', projectEnvValue('SMTP_USER', 'contact@prithviwasi.org'));
-    $fromName = projectEnvValue('MAIL_FROM_NAME', 'PRITHVIWASI - Prithviwasi Seva Aur Sudhar Sangathan');
-
-    $emailSent = false;
-    $smtpHost = projectEnvValue('SMTP_HOST', 'smtp.hostinger.com');
-    $smtpPort = (int)projectEnvValue('SMTP_PORT', '465');
-    $smtpSecure = strtolower(projectEnvValue('SMTP_SECURE', 'ssl'));
-    $smtpUser = projectEnvValue('SMTP_USER', 'contact@prithviwasi.org');
-    $smtpPass = projectEnvValue('SMTP_PASS', '');
-
-    if ($smtpPass !== '') {
-        $emailSent = sendDirectSmtpMail(
-            $smtpHost,
-            $smtpPort,
-            $smtpSecure,
-            $smtpUser,
-            $smtpPass,
-            $fromEmail,
-            $fromName,
-            $email,
-            $donorName,
-            $subject,
-            $receiptHtml,
-            null,
-            null
-        );
-    }
-
-    if (!$emailSent) {
-        $emailSent = sendNativePhpMail($fromEmail, $fromName, $email, $subject, $receiptHtml);
-    }
+    $emailSent = sendHtmlEmail($email, $donorName, $subject, $receiptHtml);
 
     if ($emailSent && $pdo instanceof PDO) {
         try {
@@ -341,6 +326,6 @@ try {
     error_log('Donation receipt error: ' . $e->getMessage());
     respond(500, [
         'success' => false,
-        'message' => 'दान पावती प्रक्रिया में त्रुटि: ' . $e->getMessage()
+        'message' => 'दान पावती प्रक्रिया में तकनीकी त्रुटि आई। कृपया पुनः प्रयास करें।'
     ]);
 }

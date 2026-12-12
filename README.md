@@ -1,16 +1,22 @@
-# React + Vite
+# PRITHVIWASI – Prithviwasi Seva Aur Sudhar Sangathan
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Official web portal for **Prithviwasi Seva Aur Sudhar Sangathan** (`https://prithviwasi.org/`), a public charitable trust in Ranchi, Jharkhand (Reg. No. 19317/2344).
 
-Currently, two official plugins are available:
+## Structure
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- `index.html`, `assets/` — Static HTML, CSS, JS, and optimized images (ready for direct hosting on Hostinger `public_html/`).
+- `api/` — PHP endpoints for environmental pledge registration (`pledge-register.php`), PDF certificate generation (`certificate.php`), 80G donation receipts (`donation-receipt.php`), and email dispatch (`pledge-mailer.php`).
+- `.htaccess` — Apache SPA routing, API rewrites, compression, browser caching, and access restrictions for `.env` / `.json` / `.log`.
+- `router.php` — Localhost router for PHP's built-in server.
 
-## React Compiler
+*(The original React/Vite source is preserved on the `react-source` git branch.)*
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Local Development
 
-## Expanding the Oxlint configuration
+Run locally with PHP:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+```bash
+php -S 127.0.0.1:8000 router.php
+```
+
+Then open `http://127.0.0.1:8000/` in your browser.
